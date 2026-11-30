@@ -44,6 +44,7 @@ namespace SmokeTest
             TestTextHandles();
             TestFreeArea();
             TestLastSheetStrip();
+            TestShelfPacking();
             TestPanelSettings();
             TestInsertOrigin();
 
@@ -448,14 +449,22 @@ namespace SmokeTest
             NestResult multi = NestEngine.Solve(Build(all));
             NestResult only = NestEngine.Solve(Build(new List<SheetSpec> { all[0] }));
 
-            // 这批料全是 1000x600，2250 就够。勾了三种规格也不该因此去开 2440/3050 ——
-            // "大板优先"只决定"需要多大的板"，不是"有大的就用大的"
+            // 这批料全是 1000x600，2250 就够。用更大的板**只在"张数更少且总用料更省"时**允许：
+            // 大板每层装得多，3050 反而比 2250 省料；但绝不能"少一张板、多买一堆料"。
+            double AreaOf(NestResult rr)
+            {
+                double a = 0;
+                foreach (SheetResult ss in rr.Sheets) a += ss.Width * ss.Height;
+                return a;
+            }
+
             Check("规格择优：三规格不多于只用 1220x2250",
                   multi.Sheets.Count <= only.Sheets.Count,
                   multi.Sheets.Count + " 张 vs " + only.Sheets.Count + " 张");
-            Check("规格择优：没有超幅件就不占大板",
-                  !HasSheet(multi, "1220x2440") && !HasSheet(multi, "1220x3050"),
-                  SpecMixOf(multi));
+            Check("规格择优：改大板不能多买料",
+                  AreaOf(multi) <= AreaOf(only) + 1.0,
+                  (AreaOf(multi) / 1e6).ToString("F2") + " m² vs " +
+                  (AreaOf(only) / 1e6).ToString("F2") + " m²（只用 2250）");
             Check("规格择优：三规格全部落位", CountPlaced(multi) == 200,
                   CountPlaced(multi) + "/200 件");
 
@@ -591,7 +600,11 @@ namespace SmokeTest
             pure.Parts.Add(p1);
 
             NestResult pureSmall = NestEngine.Solve(pure);
-            Check("没有超幅件就不开大板", !HasSheet(pureSmall, "1220x3050"), SpecMixOf(pureSmall));
+            // 20 件 1000x600：2250 每张 3 件（7 张、19.2 m²），3050 每张 5 件（4 张、14.9 m²）。
+            // 用大板反而更省料，允许；但张数必须真的更少，否则就是白占大板。
+            Check("没有超幅件：改用大板必须张数更少",
+                  !HasSheet(pureSmall, "1220x3050") || pureSmall.Sheets.Count <= 6,
+                  SpecMixOf(pureSmall) + "，" + pureSmall.Sheets.Count + " 张");
             Check("纯小件全部落位", CountPlaced(pureSmall) == 20, CountPlaced(pureSmall) + "/20 件");
 
             // 超幅件 1000x2500：2440 和 2250 都装不下，两种策略都必须落到 3050
@@ -1257,6 +1270,90 @@ namespace SmokeTest
             Console.WriteLine("    单板占用 " + maxX.ToString("F0") + "×" + maxY.ToString("F0") +
                               "，右侧整条余料 " + s.RightStripWidth.ToString("F0") + " mm；" +
                               "多板末板余料条 " + m.Sheets[1].RightStripWidth.ToString("F0") + " mm");
+        }
+
+        // ------------------------------------------------------------------
+        // 层式（货架）装箱：一批高度相近的封板，必须能排到人工排版的水准
+        // ------------------------------------------------------------------
+        private static void TestShelfPacking()
+        {
+            Console.WriteLine("\n-- 层式装箱 --");
+
+            // 现场那批 29 件封板（取自 排版对比.dxf）：高度 703~821 挤在一档，
+            // 自由矩形装箱会裂出一堆一件都放不进去的窄缝 —— 实测 4 张；
+            // 人工分层拼宽是 3 张。层式路线必须追平 3 张。
+            var job = new NestJob { BatchId = "SHELF", Unit = "mm" };
+            job.Sheets.Add(new SheetSpec { Name = "1220x2440", Width = 1220, Height = 2440 });
+            job.Settings.SpacingMm = 0;
+            job.Settings.MarginMm = 5;
+            job.Settings.AllowRotate90 = false;
+            job.Settings.SheetPreferLarge = true;
+            job.Settings.RotateKeywords = new List<string>();
+
+            void Add(string id, double w, double h, int qty)
+            {
+                var p = new PartType
+                {
+                    Id = id, BlockName = id, Width = w, Height = h,
+                    Quantity = qty, NetArea = w * h
+                };
+                p.Outer = Rect(0, 0, w, h);
+                job.Parts.Add(p);
+            }
+            Add("A", 563.0, 761.0, 4);
+            Add("B", 565.0, 723.0, 2);
+            Add("C", 547.0, 703.0, 1);
+            Add("D", 334.0, 821.0, 8);
+            Add("E", 296.0, 748.0, 4);
+            Add("F", 278.0, 728.0, 2);
+            Add("G", 244.0, 811.0, 8);
+
+            NestResult r = NestEngine.Solve(job);
+            Check("层式：29 件排成 3 张（人工水准）", r.Sheets.Count == 3, r.Sheets.Count + " 张");
+            Check("层式：利用率不低于 88%", r.TotalUtilization >= 0.88,
+                  r.TotalUtilization.ToString("P1"));
+            Check("层式：29 件全部落位", CountPlaced(r) == 29, CountPlaced(r) + "/29 件");
+
+            int minPerSheet = int.MaxValue;
+            foreach (SheetResult s in r.Sheets)
+                if (s.Items.Count < minPerSheet) minPerSheet = s.Items.Count;
+            Check("层式：每张板至少 7 件（分层生效，不是散放）", minPerSheet >= 7,
+                  minPerSheet + " 件/张");
+
+            VerifyGeometry(job, r, "层式");
+
+            // 高度差得远的一批（2430 的长条 + 141 的横条）：层式分层不适用，
+            // 但不能因此排不出来 —— 这条路线只是候选，不合适就由自由矩形接手
+            var mixed = new NestJob { BatchId = "MIXED", Unit = "mm" };
+            mixed.Sheets.Add(new SheetSpec { Name = "1220x2440", Width = 1220, Height = 2440 });
+            mixed.Settings.SpacingMm = 0;
+            mixed.Settings.MarginMm = 5;
+            mixed.Settings.AllowRotate90 = false;
+            mixed.Settings.RotateKeywords = new List<string>();
+
+            var longBar = new PartType
+            {
+                Id = "L", BlockName = "长条", Width = 111, Height = 2430,
+                Quantity = 4, NetArea = 111 * 2430
+            };
+            longBar.Outer = Rect(0, 0, 111, 2430);
+            mixed.Parts.Add(longBar);
+
+            var plate = new PartType
+            {
+                Id = "P", BlockName = "横板", Width = 1100, Height = 141,
+                Quantity = 2, NetArea = 1100 * 141
+            };
+            plate.Outer = Rect(0, 0, 1100, 141);
+            mixed.Parts.Add(plate);
+
+            NestResult m = NestEngine.Solve(mixed);
+            Check("层式：高矮悬殊的料也能排（由自由矩形接手）", m.Error == null && CountPlaced(m) == 6,
+                  (m.Error ?? CountPlaced(m) + "/6 件"));
+            VerifyGeometry(mixed, m, "层式混合");
+
+            Console.WriteLine("    29 件封板 → " + r.Sheets.Count + " 张，" + r.TotalUtilization.ToString("P1") +
+                              "，件数 " + string.Join("+", r.Sheets.ConvertAll(s => s.Items.Count)));
         }
 
         private static void TestPanelSettings()

@@ -19,6 +19,20 @@ namespace Nesting.Core.Solvers
         /// <summary>包围盒填充率低于此值视为异形件，包围盒排样会明显浪费</summary>
         public const double IrregularThreshold = 0.97;
 
+        /// <summary>
+        /// 层式候选的评分口径。三种都跑，取最好的 —— 它们的差别只在
+        /// "一层选哪些件"，而这恰恰决定了后面几层能不能填满。
+        /// </summary>
+        private static readonly ShelfPacker.LayerPick[] ShelfLayerPicks =
+        {
+            ShelfPacker.LayerPick.FullestWidth,
+            ShelfPacker.LayerPick.Density,
+            ShelfPacker.LayerPick.Balanced
+        };
+
+        /// <summary>件数超过这个就不再跑"只用某一种规格"的规格升级候选（每多一组是一次全量重排）</summary>
+        private const int SingleSpecItemLimit = 600;
+
         public sealed class Options
         {
             /// <summary>
@@ -220,6 +234,35 @@ namespace Nesting.Core.Solvers
             {
                 if (overBudget) break;
 
+                // 把一个候选解纳入择优。抽成局部函数是因为现在有两条完全不同的
+                // 装箱路线（MaxRects / 层式），比较口径必须一模一样，
+                // 否则"张数最少"会在两条路线之间打折。
+                void Consider(List<PackBin> bins)
+                {
+                    if (bins == null || bins.Count == 0) return;
+
+                    double area = 0;
+                    foreach (PackBin b in bins) area += b.W * b.H;
+
+                    // 备选解：只看用料面积
+                    if (bestByArea == null || area < minSheetArea - 1e-6)
+                    {
+                        bestByArea = bins;
+                        minSheetArea = area;
+                    }
+
+                    bool better;
+                    if (preferArea)
+                        better = best == null || area < bestSheetArea - 1e-6;
+                    else
+                        better = best == null || bins.Count < best.Count ||
+                                 (bins.Count == best.Count && area < bestSheetArea - 1e-6);
+
+                    if (!better) return;
+                    best = bins;
+                    bestSheetArea = area;
+                }
+
                 foreach (Comparison<PackItem> cmp in orderings)
                 {
                     if (overBudget) break;
@@ -231,30 +274,76 @@ namespace Nesting.Core.Solvers
 
                         var list = new List<PackItem>(items);
                         list.Sort(cmp);
-                        List<PackBin> bins = Pack(list, specSet, spacing, margin, h, preferLarge, result);
+                        Consider(Pack(list, specSet, spacing, margin, h, preferLarge, result));
+                    }
+                }
 
-                        if (bins == null) continue;
+                // ---- 层式（货架）候选 ----
+                //
+                // 自由矩形在"件与件高度差得不多"的料上反而排不紧：每件宽度不同，
+                // 分裂出来的窄缝一件都放不进去。实测一批 29 件封板（高 703~821）：
+                // MaxRects 4 张，人工分层排 3 张。加了这条路线才追平。
+                // 它不旋转（朝向由前一步决定），所以只作为候选，不合适就不采用。
+                // 方案对比里的「全转 90°」要的是"连有纹向要求的件也放开旋转"，
+                // 而层式这条路不旋转 —— 让它参与会排出一个"一件都没转"的解，
+                // 张数还更少，那个方案就名不副实了。所以强制旋转的方案只走自由矩形。
+                bool skipShelf = opt.AllowRotate90Override == true;
+
+                foreach (ShelfPacker.LayerPick pick in ShelfLayerPicks)
+                {
+                    if (skipShelf) break;
+                    if (opt.MaxAttempts > 0 && attempts >= opt.MaxAttempts) { overBudget = true; break; }
+                    attempts++;
+
+                    var shelfOpt = new ShelfPacker.Options
+                    {
+                        Spacing = spacing,
+                        Margin = margin,
+                        Pick = pick,
+                        Fill = ShelfPacker.LayerFill.WidthDesc
+                    };
+                    Consider(ShelfPacker.Pack(items, specSet, shelfOpt));
+                }
+
+                // ---- 规格升级候选：只在"张数更少 且 用料不增"时采用 ----
+                //
+                // 场景：勾了 2250 和 2440，821 高的件两张都装得下，逐板取"最小可行规格"
+                // 就会一直开 2250；而 2250 每张比 2440 少一层，于是
+                // 「3 张 2440 能排完」的料变成「4 张 2250」—— 张数多一张，用料还多 2 m²。
+                //
+                // 判据卡死：张数必须真的更少，**并且**板材总面积不变大，两个口径都赢才换。
+                // 只按张数换会出事：压测里 3050 张数少一半，但用料多三成，那是纯浪费。
+                if (specSet.Count > 1 && items.Count <= SingleSpecItemLimit && !skipShelf)
+                {
+                    foreach (SheetSpec only in specSet)
+                    {
+                        if (opt.MaxAttempts > 0 && attempts >= opt.MaxAttempts) { overBudget = true; break; }
+                        attempts++;
+
+                        var shelfOpt = new ShelfPacker.Options
+                        {
+                            Spacing = spacing,
+                            Margin = margin,
+                            Pick = ShelfPacker.LayerPick.FullestWidth,
+                            Fill = ShelfPacker.LayerFill.WidthDesc
+                        };
+                        List<PackBin> bins = ShelfPacker.Pack(items,
+                            new List<SheetSpec> { only }, shelfOpt);
+                        if (bins == null || bins.Count == 0) continue;
 
                         double area = 0;
                         foreach (PackBin b in bins) area += b.W * b.H;
 
-                        // 备选解：只看用料面积
+                        if (best != null &&
+                            !(bins.Count < best.Count && area <= bestSheetArea + 1.0)) continue;
+
+                        best = bins;
+                        bestSheetArea = area;
                         if (bestByArea == null || area < minSheetArea - 1e-6)
                         {
                             bestByArea = bins;
                             minSheetArea = area;
                         }
-
-                        bool better;
-                        if (preferArea)
-                            better = best == null || area < bestSheetArea - 1e-6;
-                        else
-                            better = best == null || bins.Count < best.Count ||
-                                     (bins.Count == best.Count && area < bestSheetArea - 1e-6);
-
-                        if (!better) continue;
-                        best = bins;
-                        bestSheetArea = area;
                     }
                 }
             }
@@ -276,6 +365,38 @@ namespace Nesting.Core.Solvers
                 sw.Stop();
                 result.ElapsedMs = sw.ElapsedMilliseconds;
                 return result;
+            }
+
+            // ---- 用了比"按尺寸刚好够"更大的板，必须说明 ----
+            //
+            // 规格升级的判据是"张数更少且总用料更省"，但用户看不到这条判据，
+            // 只会看到"明明 2250 就够，为什么开 3050"。不说清楚，下一次就会
+            // 被当成 bug 报回来（而且要重新解释一遍为什么这不算浪费）。
+            {
+                SheetSpec smallestOk = null;
+                foreach (PackItem it in items)
+                {
+                    SheetSpec s = MinFittingSpec(it, specs, margin);
+                    if (s == null) continue;
+                    if (smallestOk == null ||
+                        s.Width * s.Height > smallestOk.Width * smallestOk.Height) smallestOk = s;
+                }
+
+                double usedMax = 0;
+                string usedMaxName = null;
+                foreach (PackBin b in best)
+                {
+                    if (b.W * b.H > usedMax + 1e-9) { usedMax = b.W * b.H; usedMaxName = b.SpecName; }
+                }
+
+                if (smallestOk != null && usedMaxName != null &&
+                    usedMax > smallestOk.Width * smallestOk.Height + 1.0)
+                {
+                    result.Warnings.Add(string.Format(
+                        "这批零件按尺寸 {0} 就够，但选了 {1}：大板每层装得更多，张数更少、" +
+                        "总用料也更省。如果大板要留给别的活，取消勾选 {1} 再排一次。",
+                        smallestOk.Name, usedMaxName));
+                }
             }
 
             // ---- 最后一张板：零件靠左压实，右侧留一条能留用的整条余料 ----
