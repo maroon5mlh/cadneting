@@ -174,6 +174,7 @@ D   全转 90°       16 张   79.8%   59.54 m²  1220x3050×16   ← 改工艺�
 cad-nesting/
 ├── CadNesting.sln                     解决方案（VS / Rider 直接打开，三个工程已分组）
 ├── build.cmd / build.ps1              编译脚本（自动识别 CAD 路径，输出带时间戳绕开 dll 锁）
+├── build2022.cmd / build2022.ps1      出 AutoCAD 2022 用的 net48 版
 ├── CadNesting.bundle/                 插件清单（自动加载用）
 ├── src/
 │   ├── Nesting.Core/                  纯 .NET 类库，无 AutoCAD 依赖，可单元测试
@@ -188,6 +189,7 @@ cad-nesting/
 │   │       ├── NestEngine.cs          多板、多规格、多启发式求解（两条装箱路线择优）
 │   │       └── NestPlanner.cs         方案对比：多策略各排一遍、去重、择优推荐
 │   └── Nesting.AutoCAD/               AutoCAD 插件
+│       ├── PluginEntry.cs             IExtensionApplication：把插件目录挂到程序集解析链（net48 依赖靠它）
 │       ├── Commands.cs                NESTPANEL / NESTAUTO / NESTAPPLYPLAN / NESTEXTRACT / NESTRUN / NESTAPPLY
 │       ├── Extraction/
 │       │   ├── CurveFlattener.cs      曲线离散（优先用 AutoCAD 原生圆弧几何）
@@ -201,20 +203,34 @@ cad-nesting/
 └── tests/SmokeTest/                   不依赖 AutoCAD 的冒烟测试
 ```
 
-编译产物（`bin/` `obj/` `build/` `dist/`、`CadNesting.bundle/Contents/Windows/*.dll`）和本机路径配置  
-（`AcadDir.local.props`）都不进仓库，见 `.gitignore`。
+编译产物（`bin/` `obj/` `build/` `dist/` `dist2022/`、`CadNesting.bundle/Contents/Windows*/*.dll`）和本机路径配置  
+（`AcadDir.local.props`、`AcadDir2022.local.props`）都不进仓库，见 `.gitignore`。
 
-## 环境（已实测确认）
+## 环境与版本（已实测确认）
+
+AutoCAD 2025 是一个分水岭：它把托管运行时从 .NET Framework 4.8 换成了 .NET 8/10。
+**两个时代的 dll 绝对不能互用** —— 把 `net10` 的 dll 拿进 2022，NETLOAD 只会回一句
+「无法加载文件或程序集……此程序集由比当前加载的运行时更新的运行时生成」，没有任何办法补救。
+所以工程是**双目标**的，同一份源码出两套 dll：
+
+| 宿主                                  | 目标框架               | 引用程序集版本         | 产物目录        | 构建脚本           |
+| ----------------------------------- | ------------------ | --------------- | ----------- | -------------- |
+| AutoCAD 2022（R24.1）                 | `net48`            | `24.1.0.0`      | `dist2022\` | `build2022.cmd` |
+| AutoCAD 2025 / 2026 / 2027（R25~R26） | `net10.0-windows`  | `25.x` / `26.0` | `dist\`     | `build.cmd`    |
+
+本机实测环境：
 
 | 项       | 值                                                     |
 | ------- | ----------------------------------------------------- |
 | AutoCAD | 2027，`R26.0.60.0`                                     |
 | 运行时     | .NET 10（`acdbmgd.runtimeconfig.json` 中 `tfm=net10.0`） |
-| 目标框架    | `net10.0-windows`                                     |
 | 平台      | x64（程序集 `Amd64`）                                      |
 | 引用程序集   | `acmgd` / `acdbmgd` / `accoremgd` 均 `26.0.0.0`        |
 
-> AutoCAD 2025 及以后都是 .NET 8+，不能再用 `net48`。
+> AutoCAD 2023 / 2024 也是 `net48`，但引用的 `acdbmgd` 是 `24.2 / 24.3`，
+> 用 2022 的 dll 加载会因程序集版本不匹配失败。这两种版本把 `AcadDir22` 指到它们自己的安装目录重编一次即可
+> （`build2022.cmd "C:\Program Files\Autodesk\AutoCAD 2024"`），
+> 再把 `PackageContents.xml` 里 2022 那段的 `SeriesMin/SeriesMax` 改成对应值。
 
 ## 编译
 
@@ -250,6 +266,31 @@ dotnet build src/Nesting.AutoCAD/Nesting.AutoCAD.csproj -c Release -p:AcadDir="�
 
 找不到 `acmgd.dll` 时构建会直接报一句人话，而不是抛一串 HintPath 警告。
 
+### 出 AutoCAD 2022 版（net48）
+
+```cmd
+build2022.cmd "C:\Program Files\Autodesk\AutoCAD 2022"
+```
+
+- 自动从注册表 `HKLM\SOFTWARE\Autodesk\AutoCAD\R24.1` 找 2022，也认 `ACAD_DIR_2022`
+  和 `src\Nesting.AutoCAD\AcadDir2022.local.props`
+- 产物在 `build\2022_<时间戳>\`，同时整目录（含 `System.Text.Json` 等 8 个垫片）同步进
+  `CadNesting.bundle\Contents\Windows2022\`
+- 本机没装 2022 也能编：把 2022 机器上的 `acmgd.dll` / `acdbmgd.dll` / `accoremgd.dll`
+  拷到任意一个目录（比如 `D:\cad插件开发\libs2022\`），再
+  `build2022.cmd "D:\cad插件开发\libs2022"` —— 编译只需要这三个引用，不需要装 2022
+
+**net48 版为什么必须整目录拷**：AutoCAD 2022 的宿主是 .NET Framework，程序集探测只认 GAC
+和 `acad.exe` 所在目录，不会看插件自己的文件夹。所以除了两个主 dll，还得带上
+`System.Text.Json` / `System.Memory` / `System.Buffers` / `System.Runtime.CompilerServices.Unsafe` /
+`System.Numerics.Vectors` / `System.Text.Encodings.Web` / `System.Threading.Tasks.Extensions` /
+`Microsoft.Bcl.AsyncInterfaces`。插件里的 `PluginEntry : IExtensionApplication` 在 `Initialize`
+时挂了 `AppDomain.AssemblyResolve`，从 dll 所在目录补齐这些依赖，缺一个就是
+「无法加载文件或程序集」——这句报错 90% 是指依赖而不是主 dll 本身。
+
+> 注意 `acmgd` / `acdbmgd` / `accoremgd` / `AdWindows` 被解析器主动排除，
+> 必须由宿主提供，否则会加载出第二份类型系统，症状是 `InvalidCastException` 或命令不响应。
+
 ### 用 Visual Studio / Rider 打开
 
 仓库根目录带 `CadNesting.sln`，双击即可，三个工程按目录分好组：
@@ -277,11 +318,12 @@ dotnet build CadNesting.sln -c Release
 ## 冒烟测试（不需要 AutoCAD）
 
 ```bash
-dotnet run --project tests/SmokeTest -c Release
-dotnet run --project tests/SmokeTest -c Release -- debug   # 打印重叠诊断
+dotnet run --project tests/SmokeTest -f net10.0 -c Release
+dotnet run --project tests/SmokeTest -f net10.0 -c Release -- debug   # 打印重叠诊断
+dotnet run --project tests/SmokeTest -f net48   -c Release            # 验 2022 那条线
 ```
 
-覆盖（97 项断言）：
+覆盖（148 项断言，两条 TFM 各跑一遍）：
 
 - 凸度圆弧采样精度（弦高控制）、正负 bulge 方向
 - 品种归并计数、JSON 往返、中文块名编码
@@ -299,11 +341,17 @@ dotnet run --project tests/SmokeTest -c Release -- debug   # 打印重叠诊断
 ## 加载
 
 ```cmd
-NETLOAD  →  build\<时间戳>\Nesting.AutoCAD.dll
+NETLOAD  →  build\<时间戳>\Nesting.AutoCAD.dll        :: 2025~2027
+NETLOAD  →  build\2022_<时间戳>\Nesting.AutoCAD.dll   :: 2022
 NESTPANEL
 ```
 
 `Nesting.AutoCAD.dll` 和 `Nesting.Core.dll` 必须在同一目录。
+2022 版还要带上 `System.Text.Json.dll` 那 8 个依赖（`build2022.cmd` 会自动一起放进 bundle）。
+
+**加载失败先看版本对不对**：2022 里 NETLOAD 报「由比当前加载的运行时更新的运行时生成」
+= 拿错 dll 了，用 `build2022.cmd` 出的那一份。报「找不到文件或程序集 XXX」= 少了依赖，
+把 `build\2022_<时间戳>\` 整个目录一起拷，别只拷主 dll。
 
 ## 使用
 

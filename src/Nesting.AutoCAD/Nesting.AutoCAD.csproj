@@ -1,11 +1,31 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- 本机 CAD 安装路径覆盖（该文件已被 .gitignore 排除，不会进仓库） -->
+  <!-- 本机 CAD 安装路径覆盖（这两个文件都被 .gitignore 排除，不会进仓库） -->
   <Import Project="AcadDir.local.props" Condition="Exists('AcadDir.local.props')" />
+  <Import Project="AcadDir2022.local.props" Condition="Exists('AcadDir2022.local.props')" />
 
   <PropertyGroup>
-    <!-- AutoCAD 2027 = R26.0 + .NET 10（acdbmgd.runtimeconfig.json 已确认 tfm=net10.0） -->
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!--
+      AutoCAD 安装目录解析顺序（分两条线，互不干扰）：
+        现代线 AcadDir   ：1. -p:AcadDir=   2. ACAD_DIR 环境变量   3. AcadDir.local.props   4. 标准路径
+        2022 线 AcadDir22：1. -p:AcadDir22= 2. ACAD_DIR_2022 环境变量 3. AcadDir2022.local.props 4. 标准路径
+    -->
+    <AcadDir Condition="'$(AcadDir)' == ''">$(ACAD_DIR)</AcadDir>
+    <AcadDir Condition="'$(AcadDir)' == ''">C:\Program Files\Autodesk\AutoCAD 2027</AcadDir>
+
+    <AcadDir22 Condition="'$(AcadDir22)' == ''">$(ACAD_DIR_2022)</AcadDir22>
+    <AcadDir22 Condition="'$(AcadDir22)' == ''">C:\Program Files\Autodesk\AutoCAD 2022</AcadDir22>
+
+    <!--
+      两条 TFM 对两个宿主时代：
+        net10.0-windows → AutoCAD 2025 / 2026 / 2027（CORE 版，宿主是 .NET 8/10）
+        net48           → AutoCAD 2013 ~ 2024（宿主是 .NET Framework 4.8）
+      2022 属于后者（R24.1），net10 的 dll 在 2022 里永远加载不了。
+      本机没装 2022（找不到 acmgd.dll）时自动只保留 net10，避免整解决方案编不过；
+      装好 2022 的机器上会自动带上 net48。
+    -->
+    <TargetFrameworks Condition="Exists('$(AcadDir22)\acmgd.dll')">net48;net10.0-windows</TargetFrameworks>
+    <TargetFrameworks Condition="!Exists('$(AcadDir22)\acmgd.dll')">net10.0-windows</TargetFrameworks>
     <LangVersion>10.0</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
@@ -15,33 +35,31 @@
     <RootNamespace>Nesting.AutoCAD</RootNamespace>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <UseWindowsForms>true</UseWindowsForms>
-    <!--
-      AutoCAD 安装目录解析顺序：
-        1. -p:AcadDir="..." 命令行传入
-        2. 环境变量 ACAD_DIR
-        3. src/Nesting.AutoCAD/AcadDir.local.props（本机配置，不入库）
-        4. 下面的标准安装路径
-    -->
-    <AcadDir Condition="'$(AcadDir)' == ''">$(ACAD_DIR)</AcadDir>
-    <AcadDir Condition="'$(AcadDir)' == ''">C:\Program Files\Autodesk\AutoCAD 2027</AcadDir>
-    <OutputPath>..\..\dist\</OutputPath>
+
+    <AcadRefs Condition="'$(TargetFramework)' == 'net48'">$(AcadDir22)</AcadRefs>
+    <AcadRefs Condition="'$(TargetFramework)' != 'net48'">$(AcadDir)</AcadRefs>
+
+    <!-- 两套产物分目录放，避免 net10 与 net48 的 dll 同名互相覆盖 -->
+    <OutputPath Condition="'$(TargetFramework)' == 'net48'">..\..\dist2022\</OutputPath>
+    <OutputPath Condition="'$(TargetFramework)' != 'net48'">..\..\dist\</OutputPath>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' != 'net48'">
+    <!-- WinForms 由 UseWindowsForms 提供；WPF 只给 CORE 版补 -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
   </ItemGroup>
 
   <ItemGroup>
     <Reference Include="acmgd">
-      <HintPath>$(AcadDir)\acmgd.dll</HintPath>
+      <HintPath>$(AcadRefs)\acmgd.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="acdbmgd">
-      <HintPath>$(AcadDir)\acdbmgd.dll</HintPath>
+      <HintPath>$(AcadRefs)\acdbmgd.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="accoremgd">
-      <HintPath>$(AcadDir)\accoremgd.dll</HintPath>
+      <HintPath>$(AcadRefs)\accoremgd.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
@@ -50,10 +68,15 @@
     <ProjectReference Include="..\Nesting.Core\Nesting.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <!-- 2022 的宿主是 .NET Framework，没有内置 System.Text.Json -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
   <!-- 找不到 CAD 程序集时给一句人话，而不是让 MSBuild 抛一串 HintPath 警告 -->
   <Target Name="CheckAcadDir" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(AcadDir)\acmgd.dll')"
-           Text="找不到 AutoCAD 程序集：$(AcadDir)\acmgd.dll&#10;请用 -p:AcadDir=&quot;你的AutoCAD安装目录&quot; 指定，或在 src/Nesting.AutoCAD/AcadDir.local.props 里配置。" />
+    <Error Condition="!Exists('$(AcadRefs)\acmgd.dll')"
+           Text="找不到 AutoCAD 程序集：$(AcadRefs)\acmgd.dll&#10;当前目标框架 $(TargetFramework) 需要 $(AcadRefs)。&#10;net10.0-windows 用 -p:AcadDir=&quot;安装目录&quot;；net48（2022）用 -p:AcadDir22=&quot;安装目录&quot;。" />
   </Target>
 
 </Project>

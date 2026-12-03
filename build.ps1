@@ -45,6 +45,18 @@ if ([string]::IsNullOrWhiteSpace($AcadDir)) {
     Write-Host "自动识别 AutoCAD: $AcadDir" -ForegroundColor DarkGray
 }
 
+# 这条脚本只出 net10 版（2025+）。若定位到 2022/2023/2024，说明装错了脚本，提前拦住，
+# 否则 MSBuild 会拿 .NET Framework 的 acmgd 去编 net10，报一堆元数据错误。
+$acmgd = Join-Path $AcadDir "acmgd.dll"
+if (Test-Path $acmgd) {
+    $major = ([Reflection.AssemblyName]::GetAssemblyName($acmgd)).Version.Major
+    if ($major -lt 25) {
+        Write-Host "这个 AutoCAD（acmgd $major.0）是 .NET Framework 时代的，不能用 build.cmd 编。" -ForegroundColor Red
+        Write-Host "请改用：build2022.cmd `"$AcadDir`"" -ForegroundColor Yellow
+        exit 1
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $stamp  = Get-Date -Format "yyyyMMdd_HHmmss"
     $OutDir = Join-Path $root "build\$stamp"
@@ -53,7 +65,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 Write-Host "编译到: $OutDir" -ForegroundColor Cyan
 
 dotnet build (Join-Path $root "src\Nesting.AutoCAD\Nesting.AutoCAD.csproj") `
-    -c Release -p:OutDir="$OutDir\" -p:AcadDir="$AcadDir" -v m
+    -c Release -f net10.0-windows -p:OutDir="$OutDir\" -p:AcadDir="$AcadDir" -v m
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "编译失败" -ForegroundColor Red

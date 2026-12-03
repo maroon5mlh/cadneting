@@ -2,10 +2,12 @@
 [Bb]in/
 [Oo]bj/
 dist/
+dist2022/
 build/
 
 # ---------- 插件包内的二进制（由 build 脚本生成后复制） ----------
 CadNesting.bundle/Contents/Windows/*.dll
+CadNesting.bundle/Contents/Windows2022/*.dll
 
 # ---------- Visual Studio / Rider ----------
 .vs/
@@ -21,6 +23,7 @@ packages/
 
 # ---------- 本机配置文件（含个人 CAD 安装路径，不入库） ----------
 AcadDir.local.props
+AcadDir2022.local.props
 
 # ---------- 系统 ----------
 .DS_Store

@@ -1,7 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!--
+      net10.0 → AutoCAD 2025~2027（.NET 8/10 宿主机）
+      net48   → AutoCAD 2024 及更早（.NET Framework 4.8 宿主机）
+      两条 TFM 共用同一份源码，算法本身不区分平台。
+    -->
+    <TargetFrameworks>net48;net10.0</TargetFrameworks>
     <LangVersion>10.0</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
@@ -9,5 +14,12 @@
     <RootNamespace>Nesting.Core</RootNamespace>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <!-- .NET Framework 没有内置 System.Text.Json，用 NuGet 版（netstandard2.0 目标） -->
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <!-- 没装 VS / 4.8 目标包的机器也能编译 net48 -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
 
 </Project>

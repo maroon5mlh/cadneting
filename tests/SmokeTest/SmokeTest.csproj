@@ -2,7 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- 两个 TFM 都跑一遍：同一份断言既验 net10，也验 AutoCAD 2022 用的 net48 -->
+    <TargetFrameworks>net48;net10.0</TargetFrameworks>
     <LangVersion>10.0</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
@@ -20,6 +21,10 @@
       编进测试工程直接验证。否则这段"存盘失败也不报错"的逻辑只能靠人肉点面板试。
     -->
     <Compile Include="..\..\src\Nesting.AutoCAD\UI\PanelSettings.cs" Link="Linked\PanelSettings.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

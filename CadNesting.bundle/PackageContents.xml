@@ -4,14 +4,43 @@
     AutodeskProduct="AutoCAD"
     Name="CAD Nesting"
     Description="钣金激光切割自动排样（块级共边排版）"
-    AppVersion="0.1.0"
+    AppVersion="0.2.0"
     ProductType="Application"
     ProductCode="{8F3A2C41-7B6E-4D92-9E15-2A7C4B1D6E30}"
     UpgradeCode="{C1D4E7A2-3B58-4F60-8A9D-5E2B7C1F4A83}"
-    Version="0.1.0"
+    Version="0.2.0"
     Author="Internal">
 
   <CompanyDetails Name="Internal" />
+
+  <!--
+    同一个 bundle 里放两套实现，AutoCAD 按自己的版本挑：
+      R24.1 = AutoCAD 2022（.NET Framework 4.8）→ Contents/Windows2022
+      R26.0 = AutoCAD 2027（.NET 10）            → Contents/Windows
+    两套 dll 文件名相同、内容不同，必须分目录，不能放一起。
+    2023 / 2024 也用 net48，但引用的 acdbmgd 版本不同（24.2 / 24.3），
+    所以这里只声明 R24.1，别的版本请按 README 用它们各自的目录重编一次。
+  -->
+  <Components Description="AutoCAD 2022 (R24.1 / .NET Framework 4.8)">
+    <RuntimeRequirements
+        OS="Win64"
+        Platform="AutoCAD*"
+        SeriesMin="R24.1"
+        SeriesMax="R24.1" />
+
+    <ComponentEntry
+        AppName="CADNesting2022"
+        Version="0.2.0"
+        ModuleName="./Contents/Windows2022/Nesting.AutoCAD.dll"
+        AppDescription="块级共边排样（.NET Framework 4.8 版）"
+        LoadOnAutoCADStartup="False">
+      <Commands GroupName="NEST">
+        <Command Global="NESTEXTRACT" Local="NESTEXTRACT" />
+        <Command Global="NESTAPPLY"   Local="NESTAPPLY" />
+        <Command Global="NESTPANEL"   Local="NESTPANEL" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
 
   <Components Description="AutoCAD 2027 (R26.0 / .NET 10)">
     <RuntimeRequirements
@@ -22,13 +51,14 @@
 
     <ComponentEntry
         AppName="CADNesting"
-        Version="0.1.0"
+        Version="0.2.0"
         ModuleName="./Contents/Windows/Nesting.AutoCAD.dll"
         AppDescription="块级共边排样"
         LoadOnAutoCADStartup="False">
       <Commands GroupName="NEST">
         <Command Global="NESTEXTRACT" Local="NESTEXTRACT" />
         <Command Global="NESTAPPLY"   Local="NESTAPPLY" />
+        <Command Global="NESTPANEL"   Local="NESTPANEL" />
       </Commands>
     </ComponentEntry>
   </Components>
