@@ -172,6 +172,7 @@ D   全转 90°       16 张   79.8%   59.54 m²  1220x3050×16   ← 改工艺�
 
 ```
 cad-nesting/
+├── CadNesting.sln                     解决方案（VS / Rider 直接打开，三个工程已分组）
 ├── build.cmd / build.ps1              编译脚本（自动识别 CAD 路径，输出带时间戳绕开 dll 锁）
 ├── CadNesting.bundle/                 插件清单（自动加载用）
 ├── src/
@@ -248,6 +249,30 @@ dotnet build src/Nesting.AutoCAD/Nesting.AutoCAD.csproj -c Release -p:AcadDir="�
 ```
 
 找不到 `acmgd.dll` 时构建会直接报一句人话，而不是抛一串 HintPath 警告。
+
+### 用 Visual Studio / Rider 打开
+
+仓库根目录带 `CadNesting.sln`，双击即可，三个工程按目录分好组：
+
+| 工程               | 说明                                  | 平台       |
+| ---------------- | ----------------------------------- | -------- |
+| `Nesting.Core`   | 排样算法，纯 .NET，不引用 AutoCAD             | Any CPU  |
+| `Nesting.AutoCAD`| 插件本体（命令、面板、提取），引用 CAD 程序集          | x64（锁定）  |
+| `SmokeTest`      | 冒烟测试控制台，启动即跑断言                      | Any CPU  |
+
+`sln` 里的 `Any CPU` 配置已经把插件工程映射到 `x64`，所以直接按 F5 / Build Solution 不会报位数不匹配。
+插件工程的输出目录固定为 `dist\`，与 `build.cmd` 的带时间戳输出互不干扰（VS 里连续编译可能撞上 AutoCAD 锁，遇到 `MSB3021` 就关掉 CAD 或改用 `build.cmd`）。
+
+AutoCAD 路径仍走 `AcadDir.local.props` / `ACAD_DIR` / 命令行 `-p:AcadDir=...`，在 VS 里可放到
+「属性 → 生成 → 自定义」或用 `Directory.Build.props` 统一配。
+
+从命令行编译整个解决方案：
+
+```cmd
+dotnet build CadNesting.sln -c Release
+```
+
+> 注意：`dotnet new sln` 在 .NET 10 默认生成 `.slnx`，本仓库刻意保留经典 `.sln` 格式（VS 2022 / Rider 兼容性最好）。
 
 ## 冒烟测试（不需要 AutoCAD）
 
