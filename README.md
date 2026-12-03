@@ -280,6 +280,10 @@ build2022.cmd "C:\Program Files\Autodesk\AutoCAD 2022"
   拷到任意一个目录（比如 `D:\cad插件开发\libs2022\`），再
   `build2022.cmd "D:\cad插件开发\libs2022"` —— 编译只需要这三个引用，不需要装 2022
 
+> 已用 AutoCAD 2022 的三个引用（`24.1.0.0`）实测编译通过：`ImageRuntimeVersion v4.0.30319`、
+> `TargetFramework .NETFramework,Version=v4.8`，只引用 `acmgd/acdbmgd/accoremgd 24.1` +
+> `mscorlib/System.Drawing/System.Windows.Forms` + `System.Text.Json 8.0`，无任何 .NET Core 残留。
+
 **net48 版为什么必须整目录拷**：AutoCAD 2022 的宿主是 .NET Framework，程序集探测只认 GAC
 和 `acad.exe` 所在目录，不会看插件自己的文件夹。所以除了两个主 dll，还得带上
 `System.Text.Json` / `System.Memory` / `System.Buffers` / `System.Runtime.CompilerServices.Unsafe` /
