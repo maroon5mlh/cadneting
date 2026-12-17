@@ -47,6 +47,7 @@ namespace SmokeTest
             TestShelfPacking();
             TestPanelSettings();
             TestInsertOrigin();
+            TestPlacementRotation();
 
             Console.WriteLine();
             if (_failed == 0)
@@ -1079,6 +1080,77 @@ namespace SmokeTest
             // 空结果不该抛
             Vec2 empty = SheetLayout.SheetOrigin(null, 0, at);
             Check("空结果返回插入点本身", Near(empty, 5000, 3000), empty.ToString());
+        }
+
+        // ------------------------------------------------------------------
+        // 换方案重排时的朝向账本
+        //
+        // Placement.RotationDeg 是绝对朝向，写回只有 TransformBy（增量转）。
+        // 少了这本账：上一版转过的 90° 留在块上，第二版再写 90° 就变 180°、
+        // 写 0° 又转不回来，实际占位与 BoxW/BoxH 对不上 → 换方案后部分件重叠。
+        // ------------------------------------------------------------------
+        private static void TestPlacementRotation()
+        {
+            Console.WriteLine("\n-- 换方案重排的朝向账本 --");
+
+            var t = new BlockOrientationTracker();
+
+            // 首次应用：没记过账按 0°，要转 90° 就真的转 90°
+            Check("首次：0° → 90° 补 +90°", Math.Abs(t.DeltaDeg("H1", 90) - 90) < 1e-9,
+                  t.DeltaDeg("H1", 90).ToString());
+            Check("首次：0° → 0° 不用转", Math.Abs(t.DeltaDeg("H1", 0)) < 1e-9,
+                  t.DeltaDeg("H1", 0).ToString());
+
+            // 第一版转了 90° 并按此记账
+            t.Commit("H1", 90);
+            Check("已转 90°：同方案再应用补 0°（幂等，不会越转越多）",
+                  Math.Abs(t.DeltaDeg("H1", 90)) < 1e-9, t.DeltaDeg("H1", 90).ToString());
+
+            // 换方案：新方案这件不转 → 必须把它转回去，而不是保持 90°（原重叠 bug）
+            Check("换方案：90° → 0° 补 -90°（转回原朝向）",
+                  Math.Abs(t.DeltaDeg("H1", 0) + 90) < 1e-9, t.DeltaDeg("H1", 0).ToString());
+
+            t.Commit("H1", 0);
+            Check("转回后再应用 0°：补 0°（不震荡）",
+                  Math.Abs(t.DeltaDeg("H1", 0)) < 1e-9, t.DeltaDeg("H1", 0).ToString());
+            Check("转回后切到 90°：补 +90°（不累计成 270°）",
+                  Math.Abs(t.DeltaDeg("H1", 90) - 90) < 1e-9, t.DeltaDeg("H1", 90).ToString());
+
+            // 多次来回切：净转角恒等于目标绝对朝向，不随切换次数漂移
+            double net = 0;
+            double[] plan = { 90, 0, 90, 90, 0, 0, 90 };
+            foreach (double want in plan)
+            {
+                net += t.DeltaDeg("H1", want);
+                t.Commit("H1", want);
+            }
+            Check("来回切换 7 次：累计净转角 = 最后目标 90°",
+                  Math.Abs(net - 90) < 1e-9, "净转 " + net + "°");
+
+            // 逐块独立：同批里另一件一直没转，不能被 H1 的账带偏
+            t.Commit("H2", 0);
+            Check("逐块独立：H2 未转，目标 0° 补 0°", Math.Abs(t.DeltaDeg("H2", 0)) < 1e-9, "");
+            Check("逐块独立：H1 的账不影响 H2，目标 90° 仍补 +90°",
+                  Math.Abs(t.DeltaDeg("H2", 90) - 90) < 1e-9, t.DeltaDeg("H2", 90).ToString());
+
+            // 重新提取：读到的就是当前朝向，拿它当新基准 → 清零
+            t.Commit("H3", 90);
+            t.Rebase("H3");
+            Check("重新提取后基准清零：目标 0° 不再补 -90°（保持当前朝向）",
+                  Math.Abs(t.DeltaDeg("H3", 0)) < 1e-9, t.DeltaDeg("H3", 0).ToString());
+
+            // 角度归一：-90 与 270 等价，360 不能变成 360 而应为 0
+            Check("归一：-90 → 270", Math.Abs(BlockOrientationTracker.NormalizeDeg(-90) - 270) < 1e-9, "");
+            Check("归一：720 → 0", Math.Abs(BlockOrientationTracker.NormalizeDeg(720)) < 1e-9, "");
+            Check("归一：360-1e-12 归 0 而不是 360",
+                  Math.Abs(BlockOrientationTracker.NormalizeDeg(360 - 1e-12)) < 1e-9, "");
+            Check("最短差：0 → 270 是 -90（不是 +270）",
+                  Math.Abs(BlockOrientationTracker.ShortestDelta(0, 270) + 90) < 1e-9,
+                  BlockOrientationTracker.ShortestDelta(0, 270).ToString());
+            Check("最短差：90 → 0 是 -90",
+                  Math.Abs(BlockOrientationTracker.ShortestDelta(90, 0) + 90) < 1e-9, "");
+            Check("最短差：空句柄不抛且按 0° 算",
+                  Math.Abs(new BlockOrientationTracker().DeltaDeg(null, 90) - 90) < 1e-9, "");
         }
 
         private static bool Near(Vec2 p, double x, double y)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -39,6 +40,20 @@ namespace Nesting.AutoCAD
         /// 之后每次拾取都会记住，换方案重排时回车即可原地覆盖。
         /// </summary>
         private static Point3d _insertOrigin = Point3d.Origin;
+
+        /// <summary>
+        /// 每个图纸（Database）一份「各块已经转过多少度」的账本。
+        /// 换方案重排时 Placement.RotationDeg 是绝对朝向，写回只能增量转，缺了这本账
+        /// 就会把 90° 的件再转一次（0→90→180），块的实际占位与算法以为的不一致而重叠。
+        /// 用弱表按 Database 分：多图同时开不会串句柄，图纸关掉后自动回收。
+        /// </summary>
+        private static readonly ConditionalWeakTable<Database, BlockOrientationTracker> OrientationTables =
+            new ConditionalWeakTable<Database, BlockOrientationTracker>();
+
+        private static BlockOrientationTracker OrientationOf(Database db)
+        {
+            return OrientationTables.GetOrCreateValue(db);
+        }
 
         /// <summary>
         /// 模型用的是 public 字段而非属性，必须开 IncludeFields。
@@ -138,6 +153,10 @@ namespace Nesting.AutoCAD
                         if (rp == null) continue;
 
                         raws.Add(rp);
+                        // 这次提取读的是块的当前朝向，它就是新结果里 0° 的基准：
+                        // 不清零的话，上一轮方案转过的 90° 会被当成"已转"，
+                        // 新方案沿用 0° 时补 -90°，把本来摆正的件又转歪
+                        OrientationOf(db).Rebase(rp.Handle);
                         if (attachText) targets.Add(BuildTextTarget(br, rp));
 
                         // 排样按轮廓算、回写按包围盒锚定。两者不一致（块里还有轮廓之外的
@@ -820,6 +839,8 @@ namespace Nesting.AutoCAD
                 int cleared = ClearSheetBorders(tr, sheetLayerId, db, result, signature);
                 clearedBorders = cleared;
 
+                BlockOrientationTracker orientation = OrientationOf(db);
+
                 foreach (SheetResult sheet in result.Sheets)
                 {
                     // 插入点在这里生效：板框与零件的坐标都从同一个板原点算出来，
@@ -842,10 +863,18 @@ namespace Nesting.AutoCAD
 
                             var companions = CollectTexts(tr, db, pl, ref textMissing);
 
+                            // 结果里 RotationDeg 是绝对朝向，但块上可能还留着上一版方案转过的角度：
+                            // 只补差值（上次 90° → 这次 0° 就是补 -90°），否则转过的件会
+                            // 少转或多转 90°，块的实际占位与算法算的对不上，换方案后部分件重叠
+                            double deltaDeg = orientation.DeltaDeg(pl.Handle, pl.RotationDeg);
+
                             int ok, bad;
                             ApplyPlacement(br, companions,
-                                           sheetOrigin.X + pl.X, sheetOrigin.Y + pl.Y, pl.RotationDeg,
+                                           sheetOrigin.X + pl.X, sheetOrigin.Y + pl.Y, deltaDeg,
                                            out ok, out bad);
+
+                            // 只有真正转完/搬完才记账；上面 GetObject 失败等路径不会走到这里
+                            orientation.Commit(pl.Handle, pl.RotationDeg);
 
                             moved++;
                             textMoved += ok;
@@ -923,6 +952,9 @@ namespace Nesting.AutoCAD
 
         /// <summary>
         /// 把块摆到目标位置，并让跟随文字一起走。
+        ///
+        /// rotationDeg 是**这一次还要补转多少度**（来自 BlockOrientationTracker 的差值），
+        /// 不是绝对朝向 —— 块可能还保持着上一版方案转过的角度，绝对朝向由调用方换算成差值。
         ///
         /// 两个关键点：
         /// 1. 全程用包围盒锚定 + 矩阵变换，不依赖块基点（基点可能在任意位置）；

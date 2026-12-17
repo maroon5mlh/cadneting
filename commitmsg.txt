@@ -1,0 +1,16 @@
+fix: 换方案重排时部分料件重叠（旋转被增量叠加）
+
+现象：第一次排样时允许旋转的件能正常转 90°；点「应用选中」换第二个
+方案后，部分件重叠。原因是 Placement.RotationDeg 是绝对朝向，写回只有
+TransformBy 增量转：上一版 90° 的件，新方案写 0° 时根本不转（还是横的），
+新方案又写 90° 时被转成 180°，块的实际占位与引擎按 BoxW×BoxH 算的对不上。
+
+- 新增 BlockOrientationTracker（Core）：按句柄记「已转多少度」，
+  DeltaDeg 只补差值（90→0 补 -90°，同方案再应用补 0° 幂等），
+  Commit 记账，Rebase 在重新提取时清零（新结果 0° = 当前朝向）
+- Commands：每个 Database 一张账本（ConditionalWeakTable 弱关联）；
+  ExtractAndGroup 提取到块后 Rebase 清零；ApplyResult 用差值调
+  ApplyPlacement，写回成功才 Commit
+- 冒烟测试 +16 项（164 项）：首次 +90、同方案幂等、切回 -90、
+  来回切 7 次净转角不漂移、逐块独立、重新提取清零、角度归一与最短差
+- 双目标（net10 / net48）各跑一遍全过；2022 包同步重打
